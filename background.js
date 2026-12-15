@@ -19,7 +19,12 @@ import {
   applyPageContext,
   applyCookieHeader,
   applyRequestIds,
+  chooseClaudeTab,
+  filterRequestHeaders,
+  isClaudeUrl,
 } from './lib/parse.js';
+
+const CLAUDE_TAB_PATTERNS = ['https://claude.ai/*', 'https://*.claude.ai/*'];
 
 const STORAGE_KEY = 'claudeCapture';
 const HISTORY_KEY = 'claudeCaptureHistory';
@@ -112,7 +117,7 @@ chrome.webRequest.onSendHeaders.addListener(
     if (!details.requestHeaders) return;
     enqueue(() => captureRequest(details));
   },
-  { urls: ['https://claude.ai/*', 'https://*.claude.ai/*'] },
+  { urls: CLAUDE_TAB_PATTERNS },
   ['requestHeaders', 'extraHeaders']
 );
 
@@ -260,9 +265,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'scan-tabs') {
     enqueue(async () => {
       try {
-        const tabs = await chrome.tabs.query({
-          url: ['https://claude.ai/*', 'https://*.claude.ai/*'],
-        });
+        const tabs = await chrome.tabs.query({ url: CLAUDE_TAB_PATTERNS });
         // The active tab comes first, so its conversation wins over the one
         // of a background tab.
         const ordered = [...tabs].sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0));
@@ -307,46 +310,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  // Perform a GET from a claude.ai tab, so the browser sends the session
-  // cookies. `msg.tabId` picks the tab; without it a chat tab is used.
+  // Perform a GET for a claude.ai API URL. First try from a claude.ai tab so
+  // the page's own cookies and origin are used. When no usable tab exists (or
+  // the page cannot be scripted, e.g. a hibernated/error tab or restricted
+  // site access), fall back to a fetch from this worker, which uses the
+  // extension's claude.ai host permission and the browser cookie jar.
   if (msg.type === 'run-request') {
     enqueue(async () => {
       try {
-        const tabs = await chrome.tabs.query({
-          url: ['https://claude.ai/*', 'https://*.claude.ai/*'],
-        });
-        // The popup names the tab when the request belongs to it (a Claude
-        // Code session); otherwise any chat tab will do.
-        const tab =
-          (msg.tabId && tabs.find((t) => t.id === msg.tabId)) ||
-          tabs.find((t) => /claude\.ai\/chat\//.test(t.url || '')) ||
-          tabs[0];
-        if (!tab) {
-          sendResponse({ ok: false, error: 'No claude.ai tab is open.' });
-          return;
-        }
-
-        let res;
-        try {
-          res = await chrome.tabs.sendMessage(tab.id, {
-            type: 'do-fetch',
-            url: msg.url,
-            headers: msg.headers,
-          });
-        } catch (e) {
-          // Content script not injected yet (tab was open before install).
-          await chrome.scripting.executeScript({
-            target: { tabId: tab.id },
-            files: ['content.js'],
-          });
-          res = await chrome.tabs.sendMessage(tab.id, {
-            type: 'do-fetch',
-            url: msg.url,
-            headers: msg.headers,
-          });
-        }
-
-        sendResponse(res || { ok: false, error: 'No response from the page.' });
+        const res = await executeRequest(msg);
+        sendResponse(res);
       } catch (e) {
         sendResponse({ ok: false, error: String((e && e.message) || e) });
       }
@@ -364,6 +337,87 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   return false;
 });
+
+// Run a GET request: from the best claude.ai tab first, then from this worker
+// as a fallback. Both paths send the browser's live claude.ai cookies.
+async function executeRequest(msg) {
+  const errors = [];
+  const tabs = await chrome.tabs.query({ url: CLAUDE_TAB_PATTERNS });
+
+  // Prefer the tab named by the popup (a Claude Code session tab), then the
+  // active tab of the focused window, then a tab showing the same conversation.
+  let activeTabId = null;
+  try {
+    const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (active && isClaudeUrl(active.url)) activeTabId = active.id;
+  } catch (e) {
+    /* ignore */
+  }
+  const tab = chooseClaudeTab(tabs, {
+    preferredTabId: msg.tabId,
+    activeTabId,
+    requestUrl: msg.url,
+  });
+
+  if (tab) {
+    try {
+      const res = await requestFromTab(tab, msg.url, msg.headers);
+      if (res && (res.ok || res.status)) return res;
+      errors.push(
+        res
+          ? `page fetch failed: ${res.error || 'unknown error'}`
+          : `no response from tab ${tab.url || tab.id}`
+      );
+    } catch (e) {
+      errors.push(`tab ${tab.url || tab.id}: ${String((e && e.message) || e)}`);
+    }
+  } else {
+    errors.push('no claude.ai tab is open');
+  }
+
+  try {
+    return await requestFromWorker(msg.url, msg.headers);
+  } catch (e) {
+    errors.push(`background fetch: ${String((e && e.message) || e)}`);
+    throw new Error(errors.join('; '));
+  }
+}
+
+async function requestFromTab(tab, url, headers) {
+  const message = { type: 'do-fetch', url, headers };
+  try {
+    return await chrome.tabs.sendMessage(tab.id, message);
+  } catch (e) {
+    // Content script not injected yet (tab was open before install). Injecting
+    // also works after the extension is reloaded.
+    if (tab.discarded) {
+      throw new Error('tab is hibernated/discarded');
+    }
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      files: ['content.js'],
+    });
+    return await chrome.tabs.sendMessage(tab.id, message);
+  }
+}
+
+async function requestFromWorker(url, headers) {
+  const res = await fetch(url, {
+    method: 'GET',
+    credentials: 'include',
+    cache: 'no-store',
+    headers: filterRequestHeaders(headers),
+  });
+  const body = await res.text();
+  return {
+    ok: res.ok,
+    status: res.status,
+    statusText: res.statusText,
+    body,
+    url,
+    via: 'background',
+  };
+}
 
 // Ask a tab for its current URL + document.cookie, injecting the content
 // script first when it is not there yet.

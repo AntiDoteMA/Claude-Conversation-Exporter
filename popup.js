@@ -330,14 +330,19 @@ async function requestJson(url, headers, tabId) {
   return JSON.parse(res.body || 'null');
 }
 
-// Find out whether the active tab shows a Claude Code session.
+// Find out whether the active tab shows a Claude Code session, and remember
+// the active claude.ai tab so the conversation request runs from it.
+let activeClaudeTabId = null;
 async function detectCodeSession() {
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     const id = tab && parseCodeSessionId(tab.url);
     codeSession = id ? { id, tabId: tab.id } : null;
+    activeClaudeTabId =
+      tab && /^https:\/\/(?:[^/]+\.)?claude\.ai\//.test(tab.url || '') ? tab.id : null;
   } catch (e) {
     codeSession = null;
+    activeClaudeTabId = null;
   }
 }
 
@@ -408,6 +413,7 @@ async function fetchAndDownload() {
       type: 'run-request',
       url: req.url,
       headers: req.headers,
+      tabId: activeClaudeTabId,
     });
 
     if (!res) {

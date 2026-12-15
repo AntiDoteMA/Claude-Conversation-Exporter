@@ -1,0 +1,4 @@
+# work-board-claude: logs.db* is machine-local state (incl. -wal/-shm).
+# events.jsonl is the committed work history and is deliberately NOT ignored.
+logs.db*
+*.tmp

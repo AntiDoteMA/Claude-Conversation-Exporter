@@ -63,7 +63,7 @@ See [`INSTALL.md`](INSTALL.md) for more detailed operating instructions.
 3. Press **Download conversation JSON**.
 4. Chrome saves the response in your normal Downloads folder.
 
-The request runs from the open Claude page, so the browser supplies the live authenticated session automatically.
+The request runs from the active Claude page first, so the browser supplies the live authenticated session automatically. If that page cannot be scripted (for example a hibernated tab or restricted site access), the extension retries the request from its background worker with the same `claude.ai` host permission.
 
 ### Claude Code sessions
 

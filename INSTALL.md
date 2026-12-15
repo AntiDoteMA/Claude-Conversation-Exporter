@@ -135,8 +135,8 @@ typed by hand it is kept until **Reset capture** is pressed.
 - The response is pretty-printed as JSON when it parses, otherwise saved raw.
 - Status is reported inline: `Fetching…` → `Saved conversation.json (12.4 KB)`, or the
   HTTP status / error (e.g. `401` when the session expired — press **Re-capture**).
-- A claude.ai tab must be open. If the tab was loaded before the extension was
-  installed, the content script is injected automatically on the first attempt.
+- The request runs from the active claude.ai tab (the conversation you are looking at). If that tab was loaded before the extension was installed, the content script is injected automatically on the first attempt.
+- If no usable claude.ai tab can be scripted (for example a hibernated/error tab, or site access restricted to "on click" while another tab is active), the extension falls back to a fetch from its background worker using the `claude.ai` host permission and cookie jar.
 
 ### Curl modes
 
@@ -180,6 +180,7 @@ start over.
 | **chat_conversations is empty** | no conversation is open | open a conversation (`https://claude.ai/chat/<uuid>`) and press **Scan open tabs** |
 | **values look like the previous session** | they were captured before | press **Reset capture**, then **Scan open tabs** / **Re-capture (reload tab)** |
 | **Fetch fails with 401** | the session cookie rotated | press **Re-capture (reload tab)** and copy the curl command again |
+| **Cannot access contents of the page / manifest permission error** | the extension picked a claude.ai tab it could not script (stale, hibernated or error tab), or the active tab was not Claude | open the conversation in the active tab and press **Download conversation JSON** again; the exporter now targets the active tab first and falls back to a background fetch. If it still fails, reload the claude.ai tab and check **Site access** for the extension in `chrome://extensions` (or `vivaldi://extensions`) |
 
 ## Files
 

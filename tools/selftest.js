@@ -22,6 +22,9 @@ import {
   codeSessionEventsUrl,
   nextCodeEventsCursor,
   mergeCodeSessionEvents,
+  filterRequestHeaders,
+  isClaudeUrl,
+  chooseClaudeTab,
 } from '../lib/parse.js';
 import {
   DOWNLOAD_DISMISS_GRACE_MS,
@@ -388,6 +391,93 @@ check(
     { data: [ev(9), ev(8)] },
   ]).map((e) => e.sequence_num),
   ['8', '9', '10']
+);
+
+// --- request execution helpers ---------------------------------------------
+check(
+  'only settable headers are forwarded, browser-controlled ones dropped',
+  filterRequestHeaders({
+    Accept: '*/*',
+    Cookie: 'sessionKey=secret',
+    Referer: 'https://claude.ai/chat/x',
+    'anthropic-client-sha': 'abc',
+    'x-activity-session-id': 's1',
+    'user-agent': 'UA',
+    empty: '',
+  }),
+  {
+    'anthropic-client-sha': 'abc',
+    'x-activity-session-id': 's1',
+  }
+);
+
+check('claude.ai is a claude url', isClaudeUrl('https://claude.ai/chat/abc'), true);
+check('subdomain claude.ai is a claude url', isClaudeUrl('https://www.claude.ai/chat/abc'), true);
+check('other site is not a claude url', isClaudeUrl('https://claude.ai.example.com/'), false);
+check('chrome page is not a claude url', isClaudeUrl('chrome://extensions'), false);
+check('empty is not a claude url', isClaudeUrl(''), false);
+
+const CHAT = '35e54613-b35b-4f3e-bc42-d543b5918b06';
+const requestUrl = `https://claude.ai/api/organizations/org/chat_conversations/${CHAT}?tree=True`;
+check(
+  'active claude tab wins over a stale chat tab',
+  chooseClaudeTab(
+    [
+      { id: 1, url: `https://claude.ai/chat/${CHAT}`, status: 'complete' },
+      { id: 2, url: `https://claude.ai/chat/${CHAT}`, status: 'complete' },
+    ],
+    { activeTabId: 2, requestUrl }
+  ).id,
+  2
+);
+check(
+  'non-claude active tab does not win',
+  chooseClaudeTab(
+    [
+      { id: 1, url: `https://claude.ai/chat/${CHAT}` },
+      { id: 2, url: 'https://example.com/', status: 'complete' },
+    ],
+    { activeTabId: 2, requestUrl }
+  ).id,
+  1
+);
+check(
+  'preferred tab wins',
+  chooseClaudeTab(
+    [
+      { id: 1, url: 'https://claude.ai/code/session_abc' },
+      { id: 2, url: 'https://claude.ai/code/session_abc' },
+    ],
+    { preferredTabId: 2, activeTabId: 1, requestUrl: 'https://claude.ai/v1/code/sessions/session_abc' }
+  ).id,
+  2
+);
+check(
+  'matching conversation tab wins over another chat',
+  chooseClaudeTab(
+    [
+      { id: 1, url: 'https://claude.ai/chat/other' },
+      { id: 2, url: `https://claude.ai/chat/${CHAT}` },
+    ],
+    { requestUrl }
+  ).id,
+  2
+);
+check(
+  'hibernated tab ranks below live tab',
+  chooseClaudeTab(
+    [
+      { id: 1, url: `https://claude.ai/chat/${CHAT}`, discarded: true },
+      { id: 2, url: `https://claude.ai/chat/${CHAT}`, status: 'complete' },
+    ],
+    { requestUrl }
+  ).id,
+  2
+);
+check(
+  'no claude tab returns null',
+  chooseClaudeTab([{ id: 1, url: 'https://example.com/' }], { requestUrl }),
+  null
 );
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
